@@ -45,6 +45,19 @@ def test_pinecone_metadata_drops_id_and_none_values():
     assert _pinecone_metadata(metadata) == {"source": "a.md", "tags": ["x"], "start_index": 0}
 
 
+@pytest.mark.parametrize(
+    ("model", "expected"), [("text-embedding-3-small", 1536), ("text-embedding-ada-002", None)]
+)
+def test_get_embeddings_sends_dimensions_only_to_v3_models(use_settings, monkeypatch, model, expected):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    use_settings(vectorstore, embedding_model=model, embedding_dimension=1536)
+    vectorstore.get_embeddings.cache_clear()
+    try:
+        assert vectorstore.get_embeddings().dimensions == expected
+    finally:
+        vectorstore.get_embeddings.cache_clear()
+
+
 def test_upsert_records_raises_when_a_batch_fails(use_settings):
     use_settings(vectorstore)
     index = SimpleNamespace(upsert=lambda **kwargs: SimpleNamespace(has_errors=True, failed_items=["a.md#0"]))

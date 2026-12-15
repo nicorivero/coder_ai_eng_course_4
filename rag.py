@@ -31,7 +31,9 @@ class RAGSystem:
 
     def __init__(self, k: int | None = None) -> None:
         settings = get_settings()
-        self.k = k or settings.top_k
+        self.k = settings.top_k if k is None else k
+        if self.k <= 0:
+            raise ValueError(f"k must be greater than 0, got {self.k}")
 
         # The BM25 corpus lives in memory; the same splitter yields the same 'file#n' ids stored in Pinecone.
         chunks = split_documents(load_documents())
@@ -56,4 +58,6 @@ class RAGSystem:
         """Return the top-k chunks for the query; the ensemble returns the union of both lists, so it is cut to k."""
         if not query or not query.strip():
             raise ValueError("query must not be empty")
+        if mode not in self._retrievers:
+            raise ValueError(f"mode must be one of {list(self._retrievers)}, got {mode!r}")
         return self._retrievers[mode].invoke(query.strip())[: self.k]

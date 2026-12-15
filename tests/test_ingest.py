@@ -46,6 +46,18 @@ def test_headings_ignore_comments_inside_code_blocks():
     assert offsets == [0, text.index("## T2"), text.index("### T3")]
 
 
+def test_headings_handle_tilde_and_nested_fences():
+    text = (
+        "# T1\n\n"
+        "~~~bash\n# tilde comment\n~~~\n\n"
+        "````markdown\n```\n# nested comment\n```\n````\n\n"
+        "## T2\n"
+    )
+    offsets, titles = _headings(text)
+    assert titles == ["T1", "T2"]
+    assert offsets == [0, text.index("## T2")]
+
+
 def test_split_documents_ids_offsets_and_pages(small_settings):
     small_settings()
     chunks = split_documents([_doc(LONG_BODY)])
@@ -108,6 +120,18 @@ def test_load_documents_normalizes_front_matter(tmp_path, front_matter, expected
     (tmp_path / "a.md").write_text(f"---\n{front_matter}\n---\n\n# A\n", encoding="utf-8")
     metadata = load_documents(tmp_path)[0].metadata
     assert {"category": metadata["category"], "tags": metadata["tags"]} == expected
+
+
+def test_load_documents_reads_front_matter_behind_a_bom(tmp_path):
+    (tmp_path / "a.md").write_text("---\ncategory: api\ntags: [x]\n---\n\n# A\n", encoding="utf-8-sig")
+    doc = load_documents(tmp_path)[0]
+    assert (doc.metadata["category"], doc.metadata["tags"], doc.page_content) == ("api", ["x"], "# A\n")
+
+
+def test_load_documents_rejects_non_ascii_file_names(tmp_path):
+    (tmp_path / "replicación.md").write_text("# A\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="ASCII"):
+        load_documents(tmp_path)
 
 
 def test_load_documents_rejects_front_matter_that_is_not_a_mapping(tmp_path):

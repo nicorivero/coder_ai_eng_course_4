@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 SUPPORTED_SUFFIXES = {".md"}
 FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.DOTALL)
 HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*$")
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 def _parse_front_matter(text: str) -> tuple[dict, str]:
@@ -57,10 +58,15 @@ def load_documents(data_dir: Path | None = None) -> list[Document]:
     paths = markdown_paths(data_dir)
     if not paths:
         raise ValueError(f"No .md files found in {data_dir}")
+    # File names become Pinecone ids, which must be ASCII; rejecting avoids colliding ids that normalizing could create.
+    non_ascii = [path.name for path in paths if not path.name.isascii()]
+    if non_ascii:
+        raise ValueError(f"File names must be ASCII (they become Pinecone ids): {non_ascii}")
     docs = []
     for path in paths:
         try:
-            front, body = _parse_front_matter(path.read_text(encoding="utf-8"))
+            # utf-8-sig drops a BOM, which would otherwise hide the front-matter from FRONT_MATTER.
+            front, body = _parse_front_matter(path.read_text(encoding="utf-8-sig"))
         except ValueError as e:
             raise ValueError(f"{path.name}: {e}") from e
         metadata = {
@@ -74,11 +80,15 @@ def load_documents(data_dir: Path | None = None) -> list[Document]:
 
 def _headings(text: str) -> tuple[list[int], list[str]]:
     """Offsets and titles of the Markdown headings, skipping '#' comment lines inside code blocks."""
-    offsets, titles, in_code, pos = [], [], False, 0
+    offsets, titles, fence, pos = [], [], None, 0
     for line in text.splitlines(keepends=True):
-        if line.lstrip().startswith("```"):
-            in_code = not in_code
-        elif not in_code and (match := HEADING.match(line)):
+        if marker := FENCE.match(line):
+            if fence is None:
+                fence = marker.group(1)
+            # CommonMark: only the same character, at least as long and with no info string, closes the block.
+            elif marker.group(1)[0] == fence[0] and len(marker.group(1)) >= len(fence) and not marker.group(2).strip():
+                fence = None
+        elif fence is None and (match := HEADING.match(line)):
             offsets.append(pos)
             titles.append(match.group(1))
         pos += len(line)

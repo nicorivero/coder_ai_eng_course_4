@@ -65,8 +65,10 @@ def print_report(items: list[GoldenItem], results: dict[Mode, list[Result]], k: 
     for mode, (precision, recall) in means.items():
         print(f"{mode:<8}{precision:>14.2f}{recall:>12.2f}")
 
-    top = max(means.values())
-    best = ", ".join(mode for mode in MODES if means[mode] == top)
+    # Rounded so means that are equal on paper (0.2+0.4 vs 0.6) tie despite float error.
+    rounded = {mode: (round(precision, 6), round(recall, 6)) for mode, (precision, recall) in means.items()}
+    top = max(rounded.values())
+    best = ", ".join(mode for mode in MODES if rounded[mode] == top)
     precision, recall = means["hybrid"]
     print(
         f"\nResumen: la búsqueda híbrida obtuvo Precision@{k}={precision:.2f} y Recall@{k}={recall:.2f}; "

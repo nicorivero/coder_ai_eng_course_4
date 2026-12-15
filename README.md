@@ -73,6 +73,8 @@ El front-matter es opcional, y cada campo también:
 - Si `tags` está vacío, se guarda como lista vacía.
 - Si `category` falta o está vacía, se usa `general`.
 - Si el bloque no es un mapeo YAML (por ejemplo, una lista), la carga falla con un error que indica el nombre del archivo.
+- Los archivos se leen como UTF-8, con BOM o sin él.
+- Los nombres de archivo tienen que ser ASCII, porque forman el id de cada vector en Pinecone. Si no lo son, la carga falla antes de tocar el índice. No se normalizan porque eso podría generar ids repetidos, por ejemplo para `a.md` y `á.md`.
 
 ### 2. Infraestructura (`init_index.py`)
 
@@ -81,7 +83,7 @@ El front-matter es opcional, y cada campo también:
 - **Si el índice no existe**, lo crea en modo Serverless: `pc.create_index(name, dimension=1536, metric="cosine", spec=ServerlessSpec(cloud="aws", region="us-east-1"))`. La llamada espera a que el índice esté listo. `aws/us-east-1` es la región disponible en el plan gratuito (Starter).
 - **Si ya existe**, compara su dimensión con la de los embeddings. Si no coinciden, falla con un mensaje claro antes de intentar subir nada. Es el error de dimensiones que advierte la consigna, por ejemplo subir vectores de 1536 dimensiones a un índice de 768.
 
-Además, `OpenAIEmbeddings` se crea con `dimensions=EMBEDDING_DIMENSION`. Así, el tamaño de los vectores y el del índice salen del mismo valor de configuración.
+Además, con los modelos `text-embedding-3-*`, `OpenAIEmbeddings` se crea con `dimensions=EMBEDDING_DIMENSION`. Así, el tamaño de los vectores y el del índice salen del mismo valor de configuración. Los modelos anteriores, como `text-embedding-ada-002`, no aceptan ese parámetro y siempre devuelven su dimensión nativa, así que con ellos `EMBEDDING_DIMENSION` tiene que coincidir con esa dimensión.
 
 #### Identidad del índice (tags)
 
@@ -104,7 +106,7 @@ La huella del corpus cubre tres casos con un solo chequeo:
 2. **Chunking**: `split_documents()` usa `RecursiveCharacterTextSplitter.from_tiktoken_encoder()` con estos parámetros:
    - `chunk_size=600` y `chunk_overlap=80`, medidos en **tokens** (`cl100k_base`). El rango de 500 a 800 tokens que recomienda la consigna equilibra el contexto semántico de cada fragmento con la precisión del embedding.
    - Separadores de Markdown: el splitter corta primero por títulos, después por párrafos y por último por líneas. Estos separadores son expresiones regulares (por ejemplo `\n#{1,6} ` para los títulos), así que se pasa `is_separator_regex=True`. Sin ese flag, se interpretan como texto literal y no coinciden nunca, un error que tenía la entrega 3.
-   - `page` es el **título de la sección** donde empieza cada fragmento. Markdown no tiene páginas, y la sección cumple la misma función. Se calcula a partir de `start_index`, la posición del fragmento en el documento, que se busca a mano con `find`. El `add_start_index` del splitter no sirve en este caso: resta el overlap medido en tokens a un largo medido en caracteres, y con chunks solapados devuelve `-1`. Se ignoran las líneas que empiezan con `#` dentro de los bloques de código, que son comentarios de bash y no títulos.
+   - `page` es el **título de la sección** donde empieza cada fragmento. Markdown no tiene páginas, y la sección cumple la misma función. Se calcula a partir de `start_index`, la posición del fragmento en el documento, que se busca a mano con `find`. El `add_start_index` del splitter no sirve en este caso: resta el overlap medido en tokens a un largo medido en caracteres, y con chunks solapados devuelve `-1`. Se ignoran las líneas que empiezan con `#` dentro de los bloques de código, que son comentarios de bash y no títulos. Se reconocen bloques con ```` ``` ```` o `~~~`, también anidados: un bloque se cierra solo con el mismo carácter y un marcador igual o más largo, como define CommonMark.
    - Cada fragmento recibe el id `archivo#n`, que también es el id del vector en Pinecone.
 3. **Subida**: `ingest()` sigue estos pasos:
    1. Llama a `ensure_index()`.
@@ -216,7 +218,7 @@ Completar el `.env`:
 | `INDEX_NAME` | Nombre del índice Serverless. Si no existe, se crea. |
 | `PINECONE_NAMESPACE` | Opcional; por defecto `corvus-docs`. |
 | `EMBEDDING_MODEL` | Opcional; por defecto `text-embedding-3-small`. |
-| `EMBEDDING_DIMENSION` | Opcional; por defecto `1536`. Debe coincidir con la dimensión del índice. |
+| `EMBEDDING_DIMENSION` | Opcional; por defecto `1536`. Debe coincidir con la dimensión del índice. Con modelos que no son `text-embedding-3-*`, además debe ser la dimensión nativa del modelo. |
 
 El archivo `.env` está en `.gitignore`: las API keys nunca se suben al repositorio.
 
@@ -257,11 +259,12 @@ La suite no hace llamadas de red ni necesita API keys. Reemplaza Pinecone y Open
 
 | Archivo | Qué cubre |
 |---|---|
-| `tests/test_ingest.py` | Front-matter: parseo y normalización de `tags` y `category`. Detección de títulos (ignora los `#` dentro de bloques de código), carga de `.md` y chunking. El chunking incluye dos tests de regresión: que corte por títulos de Markdown (`is_separator_regex`) y que el `start_index` sea correcto aunque los fragmentos se solapen. También cubre el orden de `ingest()`: embeddings → borrar la huella → vaciar → upsert → esperar → escribir la huella, y que un fallo de embeddings deja el índice intacto. |
+| `tests/test_config.py` | Que `Settings` rechace los dos pesos del ensemble en 0. |
+| `tests/test_ingest.py` | Front-matter: parseo y normalización de `tags` y `category`, archivos con BOM y rechazo de nombres no ASCII. Detección de títulos (ignora los `#` dentro de bloques de código con ```` ``` ```` o `~~~`, también anidados), carga de `.md` y chunking. El chunking incluye dos tests de regresión: que corte por títulos de Markdown (`is_separator_regex`) y que el `start_index` sea correcto aunque los fragmentos se solapen. También cubre el orden de `ingest()`: embeddings → borrar la huella → vaciar → upsert → esperar → escribir la huella, y que un fallo de embeddings deja el índice intacto. |
 | `tests/test_init_index.py` | Creación del índice con la tag del modelo, y rechazo de un índice existente con otra dimensión u otro modelo. |
-| `tests/test_rag.py` | El tokenizador de BM25, la fusión por `id_key` del `EnsembleRetriever` y que `RAGSystem.retrieve` recorte a k, respete el modo y rechace consultas vacías. |
-| `tests/test_vectorstore.py` | `PineconeRetriever`: los parámetros de la consulta y cómo arma cada `Document` desde la metadata. También la limpieza de la metadata, el error cuando falla un lote del upsert, la huella del corpus y la validación de las tags (modelo distinto, huella vieja o ausente). |
-| `tests/test_evaluate.py` | Cálculo de Precision@k y Recall@k, y validación del golden set, que distingue mayúsculas. |
+| `tests/test_rag.py` | El tokenizador de BM25, la fusión por `id_key` del `EnsembleRetriever` y que `RAGSystem.retrieve` recorte a k, respete el modo y rechace consultas vacías, modos inválidos y un `k` menor o igual a 0. |
+| `tests/test_vectorstore.py` | `PineconeRetriever`: los parámetros de la consulta y cómo arma cada `Document` desde la metadata. También la limpieza de la metadata, el error cuando falla un lote del upsert, que `dimensions` se envíe solo a los modelos v3, la huella del corpus y la validación de las tags (modelo distinto, huella vieja o ausente). |
+| `tests/test_evaluate.py` | Cálculo de Precision@k y Recall@k, validación del golden set (que distingue mayúsculas) y que el resumen detecte empates aunque los promedios difieran por error de redondeo. |
 
 ## Resultados
 

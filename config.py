@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -33,6 +33,12 @@ class Settings(BaseModel):
     # Paths
     data_dir: Path = BASE_DIR / "data"
     golden_set_path: Path = BASE_DIR / "golden_set.json"
+
+    @model_validator(mode="after")
+    def _check_weights(self) -> "Settings":
+        if self.vector_weight <= 0 and self.bm25_weight <= 0:
+            raise ValueError("At least one of vector_weight and bm25_weight must be greater than 0")
+        return self
 
 
 def env(name: str) -> str | None:

@@ -32,7 +32,10 @@ def get_embeddings() -> OpenAIEmbeddings:
     """Single embeddings factory for ingest and query; `dimensions` keeps vectors the same size as the index."""
     require_env("OPENAI_API_KEY")
     settings = get_settings()
-    return OpenAIEmbeddings(model=settings.embedding_model, dimensions=settings.embedding_dimension)
+    # Only the v3 models accept `dimensions`; older ones fail with it and always return their native size.
+    supports_dimensions = settings.embedding_model.startswith("text-embedding-3")
+    dimensions = settings.embedding_dimension if supports_dimensions else None
+    return OpenAIEmbeddings(model=settings.embedding_model, dimensions=dimensions)
 
 
 def namespace_count(index: Any, namespace: str) -> int:

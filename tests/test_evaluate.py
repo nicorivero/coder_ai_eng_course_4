@@ -4,7 +4,7 @@ import pytest
 from pydantic import ValidationError
 
 import evaluate
-from evaluate import load_golden_set, score
+from evaluate import GoldenItem, Result, load_golden_set, print_report, score
 
 
 @pytest.mark.parametrize(
@@ -17,6 +17,18 @@ from evaluate import load_golden_set, score
 )
 def test_score_precision_and_recall_at_k(sources, expected):
     assert score(sources, "a.md", k=5) == pytest.approx(expected)
+
+
+def _results(*precisions: float) -> list[Result]:
+    return [Result(precision=p, recall=1.0, retrieved=[]) for p in precisions]
+
+
+def test_print_report_ties_means_that_differ_only_by_float_error(capsys):
+    items = [GoldenItem(pregunta=f"q{i}", documento_id_esperado="a.md") for i in range(2)]
+    # 0.2 + 0.4 != 0.6 in floats, yet both means are 0.3.
+    results = {"hybrid": _results(0.2, 0.4), "vector": _results(0.6, 0.0), "bm25": _results(0.0, 0.0)}
+    print_report(items, results, k=5)
+    assert "mejor resultado (precision, recall): hybrid, vector." in capsys.readouterr().out
 
 
 @pytest.fixture

@@ -69,3 +69,16 @@ def test_retrieve_rejects_empty_queries(query):
     rag = _rag_with({}, k=5)
     with pytest.raises(ValueError):
         rag.retrieve(query)
+
+
+def test_retrieve_rejects_unknown_modes():
+    rag = _rag_with({"hybrid": FakeRetriever(docs=[])}, k=5)
+    with pytest.raises(ValueError, match="mode must be one of"):
+        rag.retrieve("query", mode="hibrido")
+
+
+@pytest.mark.parametrize("k", [0, -1])
+def test_rag_system_rejects_non_positive_k(k):
+    # Fails before any Pinecone or OpenAI call.
+    with pytest.raises(ValueError, match="k must be greater than 0"):
+        RAGSystem(k=k)
