@@ -4,7 +4,6 @@ import pytest
 from pydantic import ValidationError
 
 import evaluate
-from config import Settings
 from evaluate import load_golden_set, score
 
 
@@ -21,10 +20,9 @@ def test_score_precision_and_recall_at_k(sources, expected):
 
 
 @pytest.fixture
-def golden_dir(tmp_path, monkeypatch):
+def golden_dir(tmp_path, use_settings):
     (tmp_path / "doc.md").write_text("# Doc\n", encoding="utf-8")
-    settings = Settings(index_name="test-index", data_dir=tmp_path, golden_set_path=tmp_path / "golden.json")
-    monkeypatch.setattr(evaluate, "get_settings", lambda: settings)
+    use_settings(evaluate, data_dir=tmp_path, golden_set_path=tmp_path / "golden.json")
     return tmp_path
 
 
@@ -41,6 +39,13 @@ def test_load_golden_set_valid(golden_dir):
 def test_load_golden_set_rejects_unknown_documents(golden_dir):
     _write_golden(golden_dir, [{"pregunta": "¿Qué es?", "documento_id_esperado": "missing.md"}])
     with pytest.raises(ValueError, match="missing.md"):
+        load_golden_set()
+
+
+def test_load_golden_set_matches_document_names_case_sensitively(golden_dir):
+    # On Windows "Doc.md" passes is_file(), but sources are compared by exact name.
+    _write_golden(golden_dir, [{"pregunta": "¿Qué es?", "documento_id_esperado": "Doc.md"}])
+    with pytest.raises(ValueError, match="Doc.md"):
         load_golden_set()
 
 

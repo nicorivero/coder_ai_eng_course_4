@@ -10,7 +10,7 @@ from langchain_core.retrievers import BaseRetriever
 
 from config import get_settings
 from ingest import load_documents, split_documents
-from vectorstore import PineconeRetriever, get_index, namespace_count
+from vectorstore import PineconeRetriever, check_index_state, get_index
 
 logger = logging.getLogger(__name__)
 
@@ -32,14 +32,13 @@ class RAGSystem:
     def __init__(self, k: int | None = None) -> None:
         settings = get_settings()
         self.k = k or settings.top_k
-        index = get_index()
-        if namespace_count(index, settings.namespace) == 0:
-            raise RuntimeError(f"Namespace '{settings.namespace}' is empty: run `python ingest.py` first.")
 
         # The BM25 corpus lives in memory; the same splitter yields the same 'file#n' ids stored in Pinecone.
         chunks = split_documents(load_documents())
+        # The fingerprint check guarantees both retrievers see the same chunks under the same ids.
+        check_index_state(settings.namespace, chunks)
         self.bm25_retriever = BM25Retriever.from_documents(chunks, k=self.k, preprocess_func=tokenize)
-        self.vector_retriever = PineconeRetriever(index=index, namespace=settings.namespace, k=self.k)
+        self.vector_retriever = PineconeRetriever(index=get_index(), namespace=settings.namespace, k=self.k)
         # id_key merges a chunk returned by both retrievers instead of counting it twice.
         self.ensemble = EnsembleRetriever(
             retrievers=[self.vector_retriever, self.bm25_retriever],

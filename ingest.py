@@ -10,7 +10,15 @@ from langchain_text_splitters import Language, RecursiveCharacterTextSplitter
 
 from config import configure_logging, get_settings
 from init_index import ensure_index
-from vectorstore import clear_namespace, get_index, upsert_chunks, wait_for_count
+from vectorstore import (
+    build_records,
+    clear_namespace,
+    corpus_fingerprint,
+    get_index,
+    record_index_state,
+    upsert_records,
+    wait_for_count,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -24,22 +32,41 @@ def _parse_front_matter(text: str) -> tuple[dict, str]:
     match = FRONT_MATTER.match(text)
     if not match:
         return {}, text
-    return yaml.safe_load(match.group(1)) or {}, text[match.end() :].lstrip()
+    front = yaml.safe_load(match.group(1)) or {}
+    if not isinstance(front, dict):
+        raise ValueError(f"Front-matter must be a YAML mapping, got {type(front).__name__}")
+    return front, text[match.end() :].lstrip()
+
+
+def _as_str_list(value: object) -> list[str]:
+    # YAML gives None for an empty key and a plain string for a single unbracketed tag.
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [str(item) for item in value]
+
+
+def markdown_paths(data_dir: Path) -> list[Path]:
+    return sorted(p for p in data_dir.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_SUFFIXES)
 
 
 def load_documents(data_dir: Path | None = None) -> list[Document]:
     """Read every .md file as a Document tagged with its file name, category and tags."""
     data_dir = Path(data_dir or get_settings().data_dir)
-    paths = sorted(p for p in data_dir.iterdir() if p.is_file() and p.suffix.lower() in SUPPORTED_SUFFIXES)
+    paths = markdown_paths(data_dir)
     if not paths:
         raise ValueError(f"No .md files found in {data_dir}")
     docs = []
     for path in paths:
-        front, body = _parse_front_matter(path.read_text(encoding="utf-8"))
+        try:
+            front, body = _parse_front_matter(path.read_text(encoding="utf-8"))
+        except ValueError as e:
+            raise ValueError(f"{path.name}: {e}") from e
         metadata = {
             "source": path.name,
-            "category": str(front.get("category", "general")),
-            "tags": [str(tag) for tag in front.get("tags", [])],
+            "category": str(front.get("category") or "general"),
+            "tags": _as_str_list(front.get("tags")),
         }
         docs.append(Document(page_content=body, metadata=metadata))
     return docs
@@ -94,11 +121,16 @@ def ingest(data_dir: Path | None = None) -> int:
     docs = load_documents(data_dir)
     chunks = split_documents(docs)
 
+    # Embed before touching the index, so an embeddings failure leaves the current namespace intact.
+    records = build_records(chunks)
     index = get_index()
+    # The old fingerprint is dropped first, so a rebuild cut short is never taken as in sync with data/.
+    record_index_state(settings.namespace, "")
     # Full rebuild: the corpus is small and it leaves no orphan chunks from edited or removed files.
     clear_namespace(index, settings.namespace)
-    upsert_chunks(index, chunks, settings.namespace)
+    upsert_records(index, records, settings.namespace)
     wait_for_count(index, settings.namespace, len(chunks))
+    record_index_state(settings.namespace, corpus_fingerprint(chunks))
     logger.info(
         "Ingesta completa: %d documentos, %d fragmentos en el índice '%s' (namespace '%s')",
         len(docs),

@@ -1,3 +1,4 @@
+import hashlib
 import logging
 import time
 from functools import lru_cache
@@ -46,10 +47,10 @@ def clear_namespace(index: Any, namespace: str) -> None:
         wait_for_count(index, namespace, 0)
 
 
-def upsert_chunks(index: Any, chunks: list[Document], namespace: str) -> None:
-    """Embed the chunks and upsert them with their text and metadata, using the chunk id as the vector id."""
+def build_records(chunks: list[Document]) -> list[dict[str, Any]]:
+    """Embed the chunks into Pinecone records with their text and metadata, using the chunk id as the vector id."""
     vectors = get_embeddings().embed_documents([chunk.page_content for chunk in chunks])
-    records = [
+    return [
         {
             "id": chunk.metadata["id"],
             "values": vector,
@@ -57,6 +58,9 @@ def upsert_chunks(index: Any, chunks: list[Document], namespace: str) -> None:
         }
         for chunk, vector in zip(chunks, vectors, strict=True)
     ]
+
+
+def upsert_records(index: Any, records: list[dict[str, Any]], namespace: str) -> None:
     response = index.upsert(vectors=records, namespace=namespace, batch_size=get_settings().upsert_batch_size)
     # With batch_size the SDK reports failed batches instead of raising.
     if getattr(response, "has_errors", False):
@@ -75,6 +79,53 @@ def wait_for_count(index: Any, namespace: str, expected: int, timeout_s: float =
         if time.monotonic() > deadline:
             raise TimeoutError(f"Namespace '{namespace}' has {count} vectors after {timeout_s}s; expected {expected}.")
         time.sleep(2)
+
+
+# Index tags act as the index identity: the embedding model and, per namespace, a hash of the ingested corpus.
+MODEL_TAG = "embedding_model"
+
+
+def corpus_tag(namespace: str) -> str:
+    return f"corpus_{namespace}"
+
+
+def corpus_fingerprint(chunks: list[Document]) -> str:
+    """Hash of the chunk ids and texts; it changes when the documents or the chunking change."""
+    digest = hashlib.sha256()
+    for chunk in chunks:
+        digest.update(f"{chunk.metadata['id']}\0{chunk.page_content}\0".encode())
+    return digest.hexdigest()
+
+
+def index_tags() -> dict[str, str]:
+    return dict(get_client().describe_index(get_settings().index_name).tags or {})
+
+
+def check_model(tags: dict[str, str]) -> None:
+    """Vectors from another embedding model are meaningless here even if the dimension matches."""
+    indexed, configured = tags.get(MODEL_TAG), get_settings().embedding_model
+    if indexed is not None and indexed != configured:
+        raise RuntimeError(
+            f"Index '{get_settings().index_name}' was built with embedding model {indexed!r} but {configured!r} "
+            "is configured: use another INDEX_NAME or delete the index."
+        )
+
+
+def record_index_state(namespace: str, fingerprint: str) -> None:
+    """Store the embedding model and the namespace's corpus hash; an empty fingerprint deletes the corpus tag."""
+    get_client().configure_index(
+        get_settings().index_name, tags={MODEL_TAG: get_settings().embedding_model, corpus_tag(namespace): fingerprint}
+    )
+
+
+def check_index_state(namespace: str, chunks: list[Document]) -> None:
+    """Fail when the index uses another embedding model or its namespace was not ingested from these chunks."""
+    tags = index_tags()
+    check_model(tags)
+    if tags.get(corpus_tag(namespace)) != corpus_fingerprint(chunks):
+        raise RuntimeError(
+            f"Namespace '{namespace}' is empty or was not ingested from the current data/: run `python ingest.py`."
+        )
 
 
 class PineconeRetriever(BaseRetriever):

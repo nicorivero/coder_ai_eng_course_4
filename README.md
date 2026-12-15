@@ -68,6 +68,12 @@ tags: [codigos de error, faq, diagnostico]
 ---
 ```
 
+El front-matter es opcional, y cada campo también:
+- `tags` acepta una lista o una sola etiqueta sin corchetes (`tags: faq`).
+- Si `tags` está vacío, se guarda como lista vacía.
+- Si `category` falta o está vacía, se usa `general`.
+- Si el bloque no es un mapeo YAML (por ejemplo, una lista), la carga falla con un error que indica el nombre del archivo.
+
 ### 2. Infraestructura (`init_index.py`)
 
 `ensure_index()` usa el SDK nativo de Pinecone:
@@ -76,6 +82,21 @@ tags: [codigos de error, faq, diagnostico]
 - **Si ya existe**, compara su dimensión con la de los embeddings. Si no coinciden, falla con un mensaje claro antes de intentar subir nada. Es el error de dimensiones que advierte la consigna, por ejemplo subir vectores de 1536 dimensiones a un índice de 768.
 
 Además, `OpenAIEmbeddings` se crea con `dimensions=EMBEDDING_DIMENSION`. Así, el tamaño de los vectores y el del índice salen del mismo valor de configuración.
+
+#### Identidad del índice (tags)
+
+Que la dimensión coincida no alcanza. Si `EMBEDDING_MODEL` pasa de `text-embedding-3-small` a `text-embedding-3-large` con la misma dimensión, los vectores nuevos no son comparables con los indexados, y las búsquedas devolverían resultados sin sentido sin ningún error. Por eso el índice guarda dos **tags** de Pinecone, que cumplen la misma función que el `IndexInfo` de la entrega 3:
+
+| Tag | Valor | Quién lo escribe | Quién lo valida |
+|---|---|---|---|
+| `embedding_model` | Modelo de embeddings con el que se indexó. | `create_index` y cada ingesta. | `ensure_index()` y `RAGSystem`: si es otro modelo, fallan y piden usar otro `INDEX_NAME`. |
+| `corpus_<namespace>` | SHA-256 de los ids y textos de los fragmentos ingestados. | `ingest.py`, al terminar. | `RAGSystem`: si falta o no coincide con los fragmentos actuales de `data/`, falla y pide correr `ingest.py`. |
+
+La huella del corpus cubre tres casos con un solo chequeo:
+- **Namespace vacío:** no hay huella.
+- **Ingesta interrumpida:** la huella se borra antes de vaciar el namespace.
+- **`data/` modificado o chunking cambiado sin reingestar:** la huella no coincide.
+
 
 ### 3. Pipeline de ingesta (`ingest.py`)
 
@@ -86,10 +107,12 @@ Además, `OpenAIEmbeddings` se crea con `dimensions=EMBEDDING_DIMENSION`. Así, 
    - `page` es el **título de la sección** donde empieza cada fragmento. Markdown no tiene páginas, y la sección cumple la misma función. Se calcula a partir de `start_index`, la posición del fragmento en el documento, que se busca a mano con `find`. El `add_start_index` del splitter no sirve en este caso: resta el overlap medido en tokens a un largo medido en caracteres, y con chunks solapados devuelve `-1`. Se ignoran las líneas que empiezan con `#` dentro de los bloques de código, que son comentarios de bash y no títulos.
    - Cada fragmento recibe el id `archivo#n`, que también es el id del vector en Pinecone.
 3. **Subida**: `ingest()` sigue estos pasos:
-   - Llama a `ensure_index()`.
-   - Vacía el namespace.
-   - Genera los embeddings y hace el upsert en lotes de 100. Con `batch_size`, el SDK no lanza una excepción si falla un lote, así que `upsert_chunks()` revisa `has_errors` y falla de forma explícita.
-   - Espera a que `describe_index_stats()` muestre la cantidad esperada de vectores. Pinecone tiene **consistencia eventual**, y sin esta espera una evaluación corrida justo después de la ingesta podría encontrar el índice incompleto.
+   1. Llama a `ensure_index()`.
+   2. **Genera los embeddings antes de tocar el índice** (`build_records()`). Si OpenAI falla (key vencida, rate limit, red), el namespace anterior queda intacto.
+   3. Borra la tag `corpus_<namespace>` y vacía el namespace.
+   4. Hace el upsert en lotes de 100 (`upsert_records()`). Con `batch_size`, el SDK no lanza una excepción si falla un lote, así que el código revisa `has_errors` y falla de forma explícita.
+   5. Espera a que `describe_index_stats()` muestre la cantidad esperada de vectores. Pinecone tiene **consistencia eventual**, y sin esta espera una evaluación corrida justo después de la ingesta podría encontrar el índice incompleto.
+   6. Escribe las tags `embedding_model` y `corpus_<namespace>`. Se escriben al final, así que si la ingesta se corta, el namespace nunca queda marcado como sincronizado.
 
 La ingesta **siempre reconstruye el namespace completo**. Con 37 fragmentos, el costo de embeddings es despreciable, y así no quedan fragmentos huérfanos cuando un archivo se acorta o se elimina. Por eso se descartó la ingesta incremental de la entrega 3.
 
@@ -139,12 +162,12 @@ docs = rag.retrieve("¿Qué significa el error CVS-4031?", "bm25")  # o "vector"
 
 El `EnsembleRetriever` fusiona las dos listas con **Reciprocal Rank Fusion** ponderado (pesos 0.5/0.5, configurables). Para que funcione bien hubo que resolver cuatro detalles:
 
-- **Corpus de BM25**: BM25 trabaja en memoria, así que `RAGSystem` vuelve a dividir `data/` con el mismo `split_documents()` de la ingesta. Se obtienen exactamente los mismos fragmentos e ids que hay en Pinecone. Si se modifican los documentos, hay que volver a correr `ingest.py` para que los dos índices sigan alineados.
+- **Corpus de BM25**: BM25 trabaja en memoria, así que `RAGSystem` vuelve a dividir `data/` con el mismo `split_documents()` de la ingesta. Se obtienen exactamente los mismos fragmentos e ids que hay en Pinecone. Si se modifican los documentos sin volver a correr `ingest.py`, la huella del corpus no coincide y `RAGSystem` falla en lugar de fusionar fragmentos distintos que comparten un mismo id.
 - **Deduplicación**: por defecto, `EnsembleRetriever` identifica los documentos por su `page_content`. Con `id_key="id"`, un fragmento que devuelven los dos retrievers se fusiona en un solo resultado y suma los puntajes de ambos, en lugar de aparecer dos veces.
 - **Top-5**: el ensemble devuelve la unión de las dos listas, que puede tener hasta 10 elementos, porque no tiene parámetro `k`. Cada retriever pide 5 y el resultado fusionado se recorta a 5.
 - **Tokenizador de BM25**: el tokenizador por defecto es `text.split()`, que deja `"CVS-4031?"` o `"¿Qué"` como tokens que nunca coinciden con el documento. `tokenize()` pasa el texto a minúsculas, le quita las tildes y extrae tokens con una expresión regular que **no parte los términos técnicos**: `cvs-4031`, `delivery_timeout_ms`, `3.4` y `pagos.orden.creada` quedan como un solo token.
 
-Al crearse, `RAGSystem` verifica que el namespace tenga vectores. Si está vacío, falla con un mensaje que indica correr `ingest.py`.
+Al crearse, `RAGSystem` valida las tags del índice (ver "Identidad del índice"). Si el índice se armó con otro modelo de embeddings, o si el namespace está vacío o no corresponde al `data/` actual, falla con un mensaje que indica qué hacer.
 
 ### 6. Evaluación (`evaluate.py`)
 
@@ -168,6 +191,8 @@ La relevancia se mide **por archivo**: un fragmento es relevante si su `source` 
 
 - **Recall@5**: 1 si al menos uno de los 5 fragmentos recuperados viene del documento esperado; 0 si no. Responde si el documento correcto está entre los 5.
 - **Precision@5**: cantidad de fragmentos recuperados del documento esperado, dividida por 5. Responde qué porcentaje de los 5 recuperados es útil.
+
+Antes de evaluar, `load_golden_set()` verifica que cada `documento_id_esperado` sea **exactamente** el nombre de un `.md` de `data/`, distinguiendo mayúsculas. En Windows, `Path.is_file()` no distingue mayúsculas, así que `04_Troubleshooting_FAQ.md` pasaría esa validación, pero nunca coincidiría con un `source` y daría 0 sin ningún aviso.
 
 El script imprime los fragmentos recuperados por cada variante, los promedios y un resumen.
 
@@ -217,7 +242,9 @@ El archivo `.env` está en `.gitignore`: las API keys nunca se suben al reposito
    python evaluate.py
    ```
 
-Para cambiar el modelo de embeddings por uno de otra dimensión (por ejemplo `text-embedding-3-large`, de 3072), hay que usar otro `INDEX_NAME` o borrar el índice desde la consola de Pinecone. `init_index.py` y `ingest.py` detectan el desajuste y fallan con un mensaje claro.
+Para cambiar el modelo de embeddings, aunque mantenga la dimensión, hay que usar otro `INDEX_NAME` o borrar el índice desde la consola de Pinecone. `init_index.py`, `ingest.py` y `RAGSystem` detectan el cambio, por la dimensión o por la tag `embedding_model`, y fallan con un mensaje claro.
+
+Un índice creado antes de que existieran las tags (como el de la primera corrida de esta entrega) no tiene huella del corpus. Hay que correr `python ingest.py` una vez para que la escriba; hasta entonces, `evaluate.py` pide reingestar.
 
 ## Tests
 
@@ -230,10 +257,11 @@ La suite no hace llamadas de red ni necesita API keys. Reemplaza Pinecone y Open
 
 | Archivo | Qué cubre |
 |---|---|
-| `tests/test_ingest.py` | Front-matter, detección de títulos (ignora los `#` dentro de bloques de código), carga de `.md` y chunking. El chunking incluye dos tests de regresión para los errores encontrados: que corte por títulos de Markdown (`is_separator_regex`) y que el `start_index` sea correcto aunque los fragmentos se solapen. |
+| `tests/test_ingest.py` | Front-matter: parseo y normalización de `tags` y `category`. Detección de títulos (ignora los `#` dentro de bloques de código), carga de `.md` y chunking. El chunking incluye dos tests de regresión: que corte por títulos de Markdown (`is_separator_regex`) y que el `start_index` sea correcto aunque los fragmentos se solapen. También cubre el orden de `ingest()`: embeddings → borrar la huella → vaciar → upsert → esperar → escribir la huella, y que un fallo de embeddings deja el índice intacto. |
+| `tests/test_init_index.py` | Creación del índice con la tag del modelo, y rechazo de un índice existente con otra dimensión u otro modelo. |
 | `tests/test_rag.py` | El tokenizador de BM25, la fusión por `id_key` del `EnsembleRetriever` y que `RAGSystem.retrieve` recorte a k, respete el modo y rechace consultas vacías. |
-| `tests/test_vectorstore.py` | `PineconeRetriever`: los parámetros de la consulta y cómo arma cada `Document` desde la metadata; además, la limpieza de la metadata antes del upsert. |
-| `tests/test_evaluate.py` | Cálculo de Precision@k y Recall@k, y validación del golden set. |
+| `tests/test_vectorstore.py` | `PineconeRetriever`: los parámetros de la consulta y cómo arma cada `Document` desde la metadata. También la limpieza de la metadata, el error cuando falla un lote del upsert, la huella del corpus y la validación de las tags (modelo distinto, huella vieja o ausente). |
+| `tests/test_evaluate.py` | Cálculo de Precision@k y Recall@k, y validación del golden set, que distingue mayúsculas. |
 
 ## Resultados
 

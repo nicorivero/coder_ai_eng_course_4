@@ -4,6 +4,7 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field, TypeAdapter
 
 from config import configure_logging, get_settings
+from ingest import markdown_paths
 from rag import Mode, RAGSystem
 
 MODES: tuple[Mode, ...] = get_args(Mode)
@@ -23,7 +24,9 @@ class Result(BaseModel):
 def load_golden_set() -> list[GoldenItem]:
     settings = get_settings()
     items = TypeAdapter(list[GoldenItem]).validate_json(settings.golden_set_path.read_text(encoding="utf-8"))
-    missing = [item.documento_id_esperado for item in items if not (settings.data_dir / item.documento_id_esperado).is_file()]
+    # Exact names instead of is_file(): Windows paths ignore case, but the metric compares sources by equality.
+    sources = {path.name for path in markdown_paths(settings.data_dir)}
+    missing = [item.documento_id_esperado for item in items if item.documento_id_esperado not in sources]
     if missing:
         raise ValueError(f"Golden set references documents not in {settings.data_dir}: {missing}")
     return items

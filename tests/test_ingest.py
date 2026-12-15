@@ -1,7 +1,9 @@
 import pytest
 from langchain_core.documents import Document
 
+import ingest
 from ingest import _headings, _parse_front_matter, load_documents, split_documents
+from vectorstore import corpus_fingerprint
 
 
 def _paragraph(n: int, word: str = "data") -> str:
@@ -92,3 +94,67 @@ def test_load_documents_fails_without_markdown(tmp_path):
     (tmp_path / "notes.txt").write_text("ignored", encoding="utf-8")
     with pytest.raises(ValueError, match="No .md files"):
         load_documents(tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("front_matter", "expected"),
+    [
+        ("category: api\ntags: faq", {"category": "api", "tags": ["faq"]}),
+        ("category: api\ntags:", {"category": "api", "tags": []}),
+        ("category:\ntags: [x, 2]", {"category": "general", "tags": ["x", "2"]}),
+    ],
+)
+def test_load_documents_normalizes_front_matter(tmp_path, front_matter, expected):
+    (tmp_path / "a.md").write_text(f"---\n{front_matter}\n---\n\n# A\n", encoding="utf-8")
+    metadata = load_documents(tmp_path)[0].metadata
+    assert {"category": metadata["category"], "tags": metadata["tags"]} == expected
+
+
+def test_load_documents_rejects_front_matter_that_is_not_a_mapping(tmp_path):
+    (tmp_path / "a.md").write_text("---\n- just\n- a list\n---\n\n# A\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="a.md"):
+        load_documents(tmp_path)
+
+
+@pytest.fixture
+def ingest_calls(tmp_path, small_settings, monkeypatch):
+    """Replace every Pinecone/OpenAI step of ingest() with a recorder of the call order."""
+    (tmp_path / "a.md").write_text(f"# A\n\n{_paragraph(10)}\n", encoding="utf-8")
+    small_settings(data_dir=tmp_path)
+    calls: list[str] = []
+
+    def record(name):
+        return lambda *args, **kwargs: calls.append(name)
+
+    monkeypatch.setattr(ingest, "ensure_index", record("ensure_index"))
+    monkeypatch.setattr(ingest, "get_index", lambda: "index")
+    monkeypatch.setattr(ingest, "build_records", lambda chunks: calls.append("build_records") or ["record"])
+    monkeypatch.setattr(ingest, "clear_namespace", record("clear_namespace"))
+    monkeypatch.setattr(ingest, "upsert_records", record("upsert_records"))
+    monkeypatch.setattr(ingest, "wait_for_count", record("wait_for_count"))
+    monkeypatch.setattr(ingest, "record_index_state", lambda ns, fp: calls.append(f"record_index_state({fp[:8]})"))
+    return calls
+
+
+def test_ingest_embeds_before_clearing_and_records_the_fingerprint_last(ingest_calls):
+    ingest.ingest()
+    fingerprint = corpus_fingerprint(split_documents(load_documents()))
+    assert ingest_calls == [
+        "ensure_index",
+        "build_records",
+        "record_index_state()",
+        "clear_namespace",
+        "upsert_records",
+        "wait_for_count",
+        f"record_index_state({fingerprint[:8]})",
+    ]
+
+
+def test_ingest_leaves_the_index_untouched_when_embeddings_fail(ingest_calls, monkeypatch):
+    def fail(chunks):
+        raise RuntimeError("401 expired key")
+
+    monkeypatch.setattr(ingest, "build_records", fail)
+    with pytest.raises(RuntimeError, match="401"):
+        ingest.ingest()
+    assert ingest_calls == ["ensure_index"]

@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 from pinecone import ServerlessSpec
 
 from config import configure_logging, get_settings
-from vectorstore import get_client
+from vectorstore import MODEL_TAG, check_model, get_client
 
 logger = logging.getLogger(__name__)
 
@@ -29,17 +29,20 @@ def ensure_index() -> None:
             dimension=settings.embedding_dimension,
             metric=settings.metric,
             spec=ServerlessSpec(cloud=settings.cloud, region=settings.region),
+            tags={MODEL_TAG: settings.embedding_model},
         )
         logger.info("Índice '%s' creado y listo", settings.index_name)
         return
 
-    dimension = pc.describe_index(settings.index_name).dimension
+    description = pc.describe_index(settings.index_name)
+    dimension = description.dimension
     # Upserting vectors of another size would be rejected, so the mismatch is reported up front.
     if dimension != settings.embedding_dimension:
         raise RuntimeError(
             f"Index '{settings.index_name}' has dimension {dimension} but the embeddings have "
             f"{settings.embedding_dimension}: use another INDEX_NAME or delete the index."
         )
+    check_model(dict(description.tags or {}))
     logger.info("El índice '%s' ya existe con dimensión %d", settings.index_name, dimension)
 
 
