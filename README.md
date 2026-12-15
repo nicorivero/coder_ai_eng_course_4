@@ -281,4 +281,19 @@ Resumen: la búsqueda híbrida obtuvo Precision@5=0.56 y Recall@5=1.00; mejor re
   - En las preguntas 1 y 4, BM25 trae ruido (0.20) y la parte vectorial lo compensa.
 - **La pregunta 5 es el caso que justifica el enfoque híbrido.** La búsqueda vectorial falla por completo (R@5 = 0): la pregunta habla de un grupo de consumo "atrasado", y los embeddings la acercan a los fragmentos sobre grupos de consumo del cliente de Python, la API REST y el troubleshooting. BM25 encuentra `03_operacion_monitoreo.md#2`, la sección "Atraso de consumo elevado", y la fusión lo mantiene en el top-5. La precisión sigue baja (0.20) porque solo ese fragmento del documento trata el tema.
 - **El caso `CVS-4031` de la entrega 3 ya no falla con la búsqueda vectorial.** Con el chunking nuevo (cortes por título, ahora sí activos), la sección de `CVS-4031` queda en un fragmento que empieza en `CVS-4030` y la búsqueda vectorial lo recupera en el puesto 2. En esta pregunta BM25 rinde poco: `CVS-4031` también aparece en el cliente de Python (tabla de excepciones) y en las notas de versión (LDAP), y palabras comunes como "error" o "significa" suman puntaje a fragmentos que no tienen que ver.
-- **Mejora posible:** BM25 no filtra *stopwords* en español. Las palabras muy frecuentes casi no pesan en el IDF, pero términos genéricos como "error" o "versión" sí agregan ruido. Un filtro de stopwords o unos pesos distintos en el ensemble (por ejemplo 0.6 vectorial / 0.4 BM25) se pueden evaluar con el mismo `evaluate.py`.
+
+### Experimento: stopwords en español en BM25
+
+Se probó si filtrar *stopwords* en el tokenizador de BM25 mejora los resultados. La lista tiene unas 90 palabras vacías comunes del español: artículos, preposiciones, pronombres y formas de "ser" y "tener". Ninguna se eligió mirando las preguntas del golden set. El resto de la evaluación quedó igual: mismo índice, mismos pesos 0.5/0.5 y mismo golden set.
+
+| Variante | Sin stopwords (P@5 / R@5) | Con stopwords (P@5 / R@5) |
+|---|---|---|
+| Híbrida | **0.56** / 1.00 | 0.52 / 1.00 |
+| Vectorial | 0.44 / 0.80 | 0.44 / 0.80 |
+| BM25 | 0.40 / 1.00 | **0.44** / 1.00 |
+
+- **Pregunta 5:** BM25 sube de 0.20 a 0.40. Sin "que", "si", "un", "de" ni "mucho", pesan más "grupo", "consumo" y "atraso", y entra un segundo fragmento de `03_operacion_monitoreo.md`. La híbrida no cambia (0.20), porque ese fragmento queda en el puesto 5 de BM25, la búsqueda vectorial no lo trae y no llega al top-5 de la fusión.
+- **Pregunta 3:** BM25 mantiene 0.80, pero `06_corvus_bridge.md#1` baja al puesto 5 y entra `08_notas_de_version.md#0`. En la fusión, ese fragmento queda fuera del top-5 y la híbrida baja de 0.80 a 0.60.
+- **Pregunta 1:** no mejora. El ruido no viene de las stopwords: "significa" y "error" se mantienen, y `CVS-4031` aparece en tres documentos.
+
+**Conclusión:** el filtro **no se incorporó**. Mejora un poco a BM25 por sí solo, pero empeora un poco la búsqueda híbrida, que es la que usa `RAGSystem`, y Recall@5 no cambia en ninguna variante. Además, cada diferencia de ±0.04 en los promedios equivale a un solo fragmento en una sola pregunta: con 5 preguntas no se puede afirmar que el filtro ayude ni que perjudique. Para decidir este tipo de ajustes, y también los pesos del ensemble (por ejemplo 0.6 vectorial / 0.4 BM25), hace falta un golden set más grande, que se puede evaluar con el mismo `evaluate.py`.
