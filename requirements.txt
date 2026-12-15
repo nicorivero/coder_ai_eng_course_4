@@ -1,0 +1,11 @@
+pinecone>=11.0
+langchain-core>=1.8
+langchain-openai>=1.8
+langchain-classic>=1.1
+langchain-community>=0.4.2
+langchain-text-splitters>=1.1
+rank_bm25>=0.2.2
+tiktoken>=0.12
+pydantic>=2.7
+python-dotenv>=1.0
+pyyaml>=6.0

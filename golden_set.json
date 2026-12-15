@@ -1,0 +1,22 @@
+[
+  {
+    "pregunta": "¿Qué significa el error CVS-4031?",
+    "documento_id_esperado": "04_troubleshooting_faq.md"
+  },
+  {
+    "pregunta": "¿Qué excepción lanza el cliente de Python si un mensaje no se confirma antes de delivery_timeout_ms?",
+    "documento_id_esperado": "05_cliente_python.md"
+  },
+  {
+    "pregunta": "Si se cae toda la región principal, ¿cómo paso el tráfico al clúster de la otra región?",
+    "documento_id_esperado": "06_corvus_bridge.md"
+  },
+  {
+    "pregunta": "¿En qué versión se agregó la compresión zstd?",
+    "documento_id_esperado": "08_notas_de_version.md"
+  },
+  {
+    "pregunta": "¿Qué hago si un grupo de consumo acumula mucho atraso?",
+    "documento_id_esperado": "03_operacion_monitoreo.md"
+  }
+]
